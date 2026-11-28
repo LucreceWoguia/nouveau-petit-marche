@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Démo scale out / scale in – Le Petit Marché</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <style>
+    :root { --indigo:#1d2b64; --saffron:#f4b400; --leaf:#2f7d57; --ink:#1b1f2a; --muted:#5b6275; --paper:#f5f6fa; --line:#dde0ea; --danger:#b3261e; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--paper); color:var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height:1.5; }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 0 1.25rem; }
+    header.top { background: var(--indigo); color:#fff; border-bottom: 6px solid var(--saffron); padding: 1.5rem 0; }
+    header.top h1 { margin:0 0 .25rem; font-family: Georgia, serif; font-size: 1.8rem; }
+    header.top p { margin:0 0 .6rem; opacity:.9; max-width: 46rem; }
+    header.top a { color: var(--saffron); font-weight: 600; }
+    main { padding: 1.25rem 0 3rem; display: grid; gap: 1rem; }
+    .panel { background:#fff; border:1px solid var(--line); border-radius:12px; padding: 1rem 1.25rem; }
+    .panel h2 { margin:0 0 .75rem; font-size: 1.1rem; }
+    .stats { display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:1rem; }
+    .stat { background:#fff; border:1px solid var(--line); border-radius:12px; padding: 1rem 1.25rem; }
+    .stat .label { color:var(--muted); font-size:.9rem; }
+    .stat .value { font-size: 2rem; font-weight: 700; color: var(--indigo); }
+    .row { display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; }
+    button { font: inherit; font-weight:700; padding:.6rem 1.1rem; border-radius:10px; border:2px solid var(--indigo); background:#fff; color:var(--indigo); cursor:pointer; }
+    button:hover { background: var(--indigo); color:#fff; }
+    button.primary { background: var(--leaf); border-color: var(--leaf); color:#fff; }
+    button.primary:hover { background:#256646; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    label { display:inline-flex; align-items:center; gap:.4rem; }
+    input[type=number], select { font:inherit; padding:.4rem .5rem; border:1px solid var(--line); border-radius:8px; width: 5.5rem; }
+    select { width:auto; }
+    .muted { color: var(--muted); font-size:.9rem; }
+    table { width:100%; border-collapse: collapse; }
+    th, td { text-align:left; padding:.5rem .6rem; border-bottom:1px solid var(--line); }
+    th { color:var(--muted); font-size:.85rem; font-weight:600; }
+    .badge { display:inline-block; padding:.1rem .6rem; border-radius:999px; font-size:.85rem; font-weight:600; }
+    .badge.running { background:#dff3e8; color:#1d6b43; }
+    .badge.starting { background:#fff1c9; color:#8a6500; }
+    .badge.draining { background:#fde4e2; color:var(--danger); }
+    ul.log { list-style:none; margin:0; padding:0; max-height: 260px; overflow:auto; font-size:.92rem; }
+    ul.log li { padding:.3rem 0; border-bottom:1px solid var(--line); }
+    ul.log time { color:var(--muted); margin-right:.6rem; font-variant-numeric: tabular-nums; }
+    :focus-visible { outline: 3px solid var(--saffron); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <h1>Démo : scale out / scale in</h1>
+      <p>Simulation locale de ce que font Azure App Service (Autoscale) ou Render : un équilibreur de charge répartit les requêtes entre plusieurs instances de la boutique.</p>
+      <a href="/" target="_blank" rel="noopener">Ouvrir la boutique</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="stats" aria-label="Indicateurs">
+      <div class="stat"><div class="label">Instances actives</div><div class="value" id="active">–</div></div>
+      <div class="stat"><div class="label">Requêtes par seconde (moyenne sur 5 s)</div><div class="value" id="rps">–</div></div>
+      <div class="stat"><div class="label">Requêtes par seconde et par instance</div><div class="value" id="per">–</div></div>
+    </section>
+
+    <section class="panel">
+      <h2>Mise à l'échelle manuelle</h2>
+      <div class="row">
+        <button id="scale-in" type="button">Scale in (−1 instance)</button>
+        <button id="scale-out" type="button" class="primary">Scale out (+1 instance)</button>
+        <span class="muted" id="limits"></span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Mise à l'échelle automatique (Autoscale)</h2>
+      <div class="row">
+        <label><input type="checkbox" id="auto-enabled"> Activer</label>
+        <label>Scale out si &gt; <input type="number" id="out-above" min="1" max="1000"> req/s par instance</label>
+        <label>Scale in si &lt; <input type="number" id="in-below" min="0" max="1000"> req/s par instance</label>
+        <label>Délai entre deux actions <input type="number" id="cooldown" min="1" max="120"> s</label>
+        <button id="auto-apply" type="button">Appliquer</button>
+      </div>
+      <p class="muted">Règle simplifiée basée sur le nombre de requêtes (Azure utilise aussi le CPU ou la mémoire). Le délai (cooldown) évite les va-et-vient.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Générer du trafic</h2>
+      <div class="row">
+        <label>Intensité
+          <select id="rate">
+            <option value="10">Faible (10 req/s)</option>
+            <option value="60" selected>Moyenne (60 req/s)</option>
+            <option value="150">Forte (150 req/s)</option>
+          </select>
+        </label>
+        <label>Durée
+          <select id="duration">
+            <option value="15">15 s</option>
+            <option value="30" selected>30 s</option>
+            <option value="60">60 s</option>
+          </select>
+        </label>
+        <button id="traffic" type="button" class="primary">Lancer le trafic</button>
+        <span class="muted" id="traffic-status"></span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Instances</h2>
+      <table>
+        <thead><tr><th>Instance</th><th>Port</th><th>État</th><th>Requêtes reçues</th><th>En cours</th></tr></thead>
+        <tbody id="instances"></tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <h2>Journal</h2>
+      <ul class="log" id="events"></ul>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const STATE_LABELS = { running: "Active", starting: "Démarrage", draining: "Arrêt en cours" };
+    let formReady = false;
+
+    function post(url, body) {
+      return fetch(url, {
+        method: "POST",
+        headers: { "X-Demo": "1", "Content-Type": "application/json" },
+        body: JSON.stringify(body || {})
+      });
+    }
+
+    function cell(text, className) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      if (className) td.className = className;
+      return td;
+    }
+
+    function render(s) {
+      $("active").textContent = s.active;
+      $("rps").textContent = s.rps.toFixed(1);
+      $("per").textContent = s.perInstance.toFixed(1);
+      $("limits").textContent = "Minimum " + s.min + " instance, maximum " + s.max + " instances.";
+      $("scale-in").disabled = s.active <= s.min;
+      $("scale-out").disabled = s.active >= s.max;
+
+      if (!formReady) {
+        $("auto-enabled").checked = s.autoscale.enabled;
+        $("out-above").value = s.autoscale.outAbove;
+        $("in-below").value = s.autoscale.inBelow;
+        $("cooldown").value = s.autoscale.cooldown;
+        formReady = true;
+      }
+
+      const body = $("instances");
+      body.replaceChildren();
+      for (const i of s.instances) {
+        const tr = document.createElement("tr");
+        tr.append(cell(i.name), cell(String(i.port)));
+        const stateTd = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "badge " + i.state;
+        badge.textContent = STATE_LABELS[i.state] || i.state;
+        stateTd.append(badge);
+        tr.append(stateTd, cell(String(i.requests)), cell(String(i.inFlight)));
+        body.append(tr);
+      }
+
+      const log = $("events");
+      log.replaceChildren();
+      for (const e of s.events) {
+        const li = document.createElement("li");
+        const time = document.createElement("time");
+        time.textContent = e.time;
+        li.append(time, document.createTextNode(e.message));
+        log.append(li);
+      }
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch("/__status", { cache: "no-store" });
+        render(await res.json());
+      } catch (e) { /* le serveur de démo est arrêté */ }
+    }
+
+    $("scale-out").addEventListener("click", () => post("/__scale?delta=1").then(refresh));
+    $("scale-in").addEventListener("click", () => post("/__scale?delta=-1").then(refresh));
+
+    function applyAutoscale() {
+      return post("/__autoscale", {
+        enabled: $("auto-enabled").checked,
+        outAbove: $("out-above").value,
+        inBelow: $("in-below").value,
+        cooldown: $("cooldown").value
+      }).then(refresh);
+    }
+    $("auto-apply").addEventListener("click", applyAutoscale);
+    $("auto-enabled").addEventListener("change", applyAutoscale);
+
+    /* Générateur de trafic : envoie des requêtes vers la boutique (donc via l'équilibreur de charge) */
+    let timer = null;
+    let stopAt = 0;
+    function stopTraffic() {
+      clearInterval(timer);
+      timer = null;
+      $("traffic").textContent = "Lancer le trafic";
+      $("traffic-status").textContent = "";
+    }
+    $("traffic").addEventListener("click", () => {
+      if (timer) return stopTraffic();
+      const rate = Number($("rate").value);
+      stopAt = Date.now() + Number($("duration").value) * 1000;
+      $("traffic").textContent = "Arrêter le trafic";
+      timer = setInterval(() => {
+        const left = Math.round((stopAt - Date.now()) / 1000);
+        if (left <= 0) return stopTraffic();
+        $("traffic-status").textContent = "Trafic en cours : " + rate + " req/s, encore " + left + " s";
+        const batch = Math.max(1, Math.round(rate / 10));
+        for (let i = 0; i < batch; i++) fetch("/api/health", { cache: "no-store" }).catch(() => {});
+      }, 100);
+    });
+
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
